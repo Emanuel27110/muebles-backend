@@ -1,5 +1,10 @@
 import mongoose from "mongoose";
 
+const pagoSchema = new mongoose.Schema({
+  monto: { type: Number, required: true, min: 0 },
+  fecha: { type: Date, required: true },
+});
+
 const cuotaSchema = new mongoose.Schema(
   {
     numero: { type: Number, required: true },
@@ -7,6 +12,7 @@ const cuotaSchema = new mongoose.Schema(
     fechaVencimiento: { type: Date, required: true },
     pagada: { type: Boolean, default: false },
     fechaPago: { type: Date, default: null },
+    pagos: { type: [pagoSchema], default: [] },
   },
   { _id: false }
 );

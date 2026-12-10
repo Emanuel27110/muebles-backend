@@ -10,6 +10,7 @@ import clientesRoutes from "./routes/clientes.js";
 import ventasRoutes from "./routes/ventas.js";
 import tarjetasRoutes from "./routes/tarjetas.js";
 import cajaRoutes from "./routes/caja.js";
+import resumenRoutes from "./routes/resumen.js";
 
 dotenv.config();
 
@@ -27,6 +28,7 @@ app.use("/api/clientes", clientesRoutes);
 app.use("/api/ventas", ventasRoutes);
 app.use("/api/tarjetas", tarjetasRoutes);
 app.use("/api/caja", cajaRoutes);
+app.use("/api/resumen", resumenRoutes);
 
 const PORT = process.env.PORT || 5000;
 

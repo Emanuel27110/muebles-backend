@@ -2,12 +2,20 @@ import express from "express";
 import Venta from "../models/Venta.js";
 import Producto from "../models/Producto.js";
 import Cliente from "../models/Cliente.js";
+import {
+  decorarVenta,
+  estaSaldada,
+  recalcular,
+  redondear,
+  restanteDe,
+} from "../utils/cuotas.js";
 
 const router = express.Router();
 
 const TIPOS = ["semanal", "quincenal", "mensual"];
 const VENDEDORES = ["Claudia", "Maxi"];
-const CAMPOS_CLIENTE = "nombre dni direccion celular ocupacion garante";
+const CAMPOS_CLIENTE =
+  "nombre sobrenombre dni direccion celular ocupacion garante";
 
 // Acepta "YYYY-MM-DD" (lo toma a mediodía para evitar líos de zona horaria) o una fecha ISO
 function parseFecha(valor) {
@@ -46,6 +54,7 @@ function generarCuotas(precio, cantidad, tipo, fechaInicio, fechaPrimeraCuota) {
       fechaVencimiento: sumarPeriodo(primera, tipo, i),
       pagada: false,
       fechaPago: null,
+      pagos: [],
     });
   }
   return cuotas;
@@ -66,7 +75,7 @@ router.get("/", async (req, res) => {
     const ventas = await Venta.find(filtro)
       .populate("cliente", CAMPOS_CLIENTE)
       .sort({ createdAt: -1 });
-    res.json(ventas);
+    res.json(ventas.map(decorarVenta));
   } catch (error) {
     res.status(500).json({ mensaje: error.message });
   }
@@ -82,7 +91,7 @@ router.get("/:id", async (req, res) => {
     if (!venta) {
       return res.status(404).json({ mensaje: "Venta no encontrada" });
     }
-    res.json(venta);
+    res.json(decorarVenta(venta));
   } catch (error) {
     res.status(400).json({ mensaje: error.message });
   }
@@ -190,14 +199,133 @@ router.post("/", async (req, res) => {
     });
 
     const ventaCompleta = await venta.populate("cliente", CAMPOS_CLIENTE);
-    res.status(201).json(ventaCompleta);
+    res.status(201).json(decorarVenta(ventaCompleta));
   } catch (error) {
     await devolverStock(descontados);
     res.status(400).json({ mensaje: error.message });
   }
 });
 
-// Marcar / desmarcar una cuota como pagada: body { pagada: true }
+// Eliminar un crédito (venta). Opcional: ?devolverStock=true devuelve los productos al stock
+router.delete("/:id", async (req, res) => {
+  try {
+    const venta = await Venta.findById(req.params.id);
+    if (!venta) {
+      return res.status(404).json({ mensaje: "Crédito no encontrado" });
+    }
+    if (req.query.devolverStock === "true") {
+      await devolverStock(
+        venta.items.map((i) => ({ producto: i.producto, cantidad: i.cantidad }))
+      );
+    }
+    await venta.deleteOne();
+    res.json({ mensaje: "Crédito eliminado" });
+  } catch (error) {
+    res.status(400).json({ mensaje: error.message });
+  }
+});
+
+// Registrar un pago
+// body { monto, fecha? }                 -> paga ese monto empezando por la cuota que toca pagar
+// body { completa: true, fecha? }        -> paga lo que falta de la cuota que toca pagar
+// opcional: cuota: N                     -> empieza por esa cuota en vez de la próxima
+// Si el monto supera lo que falta de la cuota, el resto pasa a las cuotas siguientes.
+router.post("/:id/pagos", async (req, res) => {
+  try {
+    const venta = await Venta.findById(req.params.id);
+    if (!venta) {
+      return res.status(404).json({ mensaje: "Crédito no encontrado" });
+    }
+
+    const fecha = req.body.fecha ? parseFecha(req.body.fecha) : new Date();
+    if (!fecha) {
+      return res.status(400).json({ mensaje: "La fecha del pago no es válida" });
+    }
+
+    const pendientes = venta.cuotas
+      .filter((c) => !estaSaldada(c))
+      .sort((a, b) => a.numero - b.numero);
+    if (pendientes.length === 0) {
+      return res.status(400).json({ mensaje: "Este crédito ya está saldado" });
+    }
+
+    let objetivo = pendientes[0];
+    if (
+      req.body.cuota !== undefined &&
+      req.body.cuota !== null &&
+      req.body.cuota !== ""
+    ) {
+      objetivo = venta.cuotas.find((c) => c.numero === Number(req.body.cuota));
+      if (!objetivo) {
+        return res.status(404).json({ mensaje: "Cuota no encontrada" });
+      }
+      if (estaSaldada(objetivo)) {
+        return res.status(400).json({ mensaje: "Esa cuota ya está pagada" });
+      }
+    }
+
+    const monto = req.body.completa
+      ? restanteDe(objetivo)
+      : redondear(Number(req.body.monto));
+    if (!(monto > 0)) {
+      return res.status(400).json({ mensaje: "El monto debe ser mayor a 0" });
+    }
+
+    const deudaTotal = redondear(
+      pendientes.reduce((acc, c) => acc + restanteDe(c), 0)
+    );
+    if (monto > deudaTotal + 0.005) {
+      return res.status(400).json({
+        mensaje: `El monto supera lo que debe el cliente (${deudaTotal})`,
+      });
+    }
+
+    const orden = [objetivo, ...pendientes.filter((c) => c.numero > objetivo.numero)];
+    let resto = monto;
+    for (const c of orden) {
+      if (resto <= 0.005) break;
+      const aplicar = Math.min(resto, restanteDe(c));
+      if (aplicar <= 0) continue;
+      c.pagos.push({ monto: redondear(aplicar), fecha });
+      recalcular(c);
+      resto = redondear(resto - aplicar);
+    }
+
+    venta.markModified("cuotas");
+    await venta.save();
+    res.json(decorarVenta(venta));
+  } catch (error) {
+    res.status(400).json({ mensaje: error.message });
+  }
+});
+
+// Anular un pago puntual de una cuota
+router.delete("/:id/cuotas/:numero/pagos/:pagoId", async (req, res) => {
+  try {
+    const venta = await Venta.findById(req.params.id);
+    if (!venta) {
+      return res.status(404).json({ mensaje: "Crédito no encontrado" });
+    }
+    const cuota = venta.cuotas.find((c) => c.numero === Number(req.params.numero));
+    if (!cuota) {
+      return res.status(404).json({ mensaje: "Cuota no encontrada" });
+    }
+    const existe = cuota.pagos.some((p) => String(p._id) === req.params.pagoId);
+    if (!existe) {
+      return res.status(404).json({ mensaje: "Pago no encontrado" });
+    }
+    cuota.pagos.pull(req.params.pagoId);
+    recalcular(cuota);
+    venta.markModified("cuotas");
+    await venta.save();
+    res.json(decorarVenta(venta));
+  } catch (error) {
+    res.status(400).json({ mensaje: error.message });
+  }
+});
+
+// Tilde de la cuota: pagada true -> paga lo que falta (fecha de hoy, o body.fecha)
+//                    pagada false -> borra todos los pagos de esa cuota
 router.patch("/:id/cuotas/:numero/pago", async (req, res) => {
   try {
     const venta = await Venta.findById(req.params.id);
@@ -208,11 +336,25 @@ router.patch("/:id/cuotas/:numero/pago", async (req, res) => {
     if (!cuota) {
       return res.status(404).json({ mensaje: "Cuota no encontrada" });
     }
-    const pagada = Boolean(req.body.pagada);
-    cuota.pagada = pagada;
-    cuota.fechaPago = pagada ? new Date() : null;
+
+    if (Boolean(req.body.pagada)) {
+      if (!estaSaldada(cuota)) {
+        const fecha = req.body.fecha ? parseFecha(req.body.fecha) : new Date();
+        if (!fecha) {
+          return res.status(400).json({ mensaje: "La fecha del pago no es válida" });
+        }
+        cuota.pagos.push({ monto: restanteDe(cuota), fecha });
+        recalcular(cuota);
+      }
+    } else {
+      cuota.pagos = [];
+      cuota.pagada = false;
+      cuota.fechaPago = null;
+    }
+
+    venta.markModified("cuotas");
     await venta.save();
-    res.json(venta);
+    res.json(decorarVenta(venta));
   } catch (error) {
     res.status(400).json({ mensaje: error.message });
   }
@@ -263,7 +405,7 @@ router.patch("/:id/cuotas/:numero/fecha", async (req, res) => {
     }
 
     await venta.save();
-    res.json(venta);
+    res.json(decorarVenta(venta));
   } catch (error) {
     res.status(400).json({ mensaje: error.message });
   }

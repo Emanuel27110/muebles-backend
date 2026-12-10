@@ -1,5 +1,11 @@
 import express from "express";
 import Venta from "../models/Venta.js";
+import {
+  estaSaldada,
+  pagadoDe,
+  redondear,
+  restanteDe,
+} from "../utils/cuotas.js";
 
 const router = express.Router();
 
@@ -14,15 +20,13 @@ function diasEntre(a, b) {
   return Math.round((inicioDelDia(a) - inicioDelDia(b)) / 86400000);
 }
 
-const redondear = (n) => Math.round(n * 100) / 100;
-
 // Tarjetas de clientes: una por venta, ordenadas por próxima cuota a vencer
-// Opcional: /api/tarjetas?q=juan  (filtra por nombre del cliente)
+// Opcional: /api/tarjetas?q=juan  (filtra por nombre o sobrenombre del cliente)
 router.get("/", async (req, res) => {
   try {
     const ventas = await Venta.find().populate(
       "cliente",
-      "nombre dni direccion celular ocupacion garante"
+      "nombre sobrenombre dni direccion celular ocupacion garante"
     );
     const hoy = new Date();
     const q = (req.query.q || "").toString().trim().toLowerCase();
@@ -30,13 +34,13 @@ router.get("/", async (req, res) => {
     let tarjetas = ventas
       .filter((v) => v.cliente)
       .map((v) => {
-        const pagadas = v.cuotas.filter((c) => c.pagada);
-        const impagas = v.cuotas
-          .filter((c) => !c.pagada)
+        const saldadas = v.cuotas.filter((c) => estaSaldada(c));
+        const pendientes = v.cuotas
+          .filter((c) => !estaSaldada(c))
           .sort((a, b) => a.numero - b.numero);
-        const proxima = impagas[0] || null;
+        const proxima = pendientes[0] || null;
         const deudaRestante = redondear(
-          impagas.reduce((acc, c) => acc + c.monto, 0)
+          pendientes.reduce((acc, c) => acc + restanteDe(c), 0)
         );
 
         let estado = "saldada";
@@ -61,9 +65,11 @@ router.get("/", async (req, res) => {
           items: v.items,
           tipoCuota: v.tipoCuota,
           cantidadCuotas: v.cantidadCuotas,
-          cuotasPagadas: pagadas.length,
+          cuotasPagadas: saldadas.length,
           numeroCuota: proxima ? proxima.numero : null,
           montoCuota: proxima ? proxima.monto : null,
+          pagadoCuota: proxima ? pagadoDe(proxima) : 0,
+          restanteCuota: proxima ? restanteDe(proxima) : 0,
           fechaProximaCuota: proxima ? proxima.fechaVencimiento : null,
           diasParaVencer,
           diasVencida,
@@ -77,8 +83,10 @@ router.get("/", async (req, res) => {
       });
 
     if (q) {
-      tarjetas = tarjetas.filter((t) =>
-        t.cliente.nombre.toLowerCase().includes(q)
+      tarjetas = tarjetas.filter(
+        (t) =>
+          t.cliente.nombre.toLowerCase().includes(q) ||
+          (t.cliente.sobrenombre || "").toLowerCase().includes(q)
       );
     }
 

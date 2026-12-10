@@ -3,11 +3,18 @@ import Cliente from "../models/Cliente.js";
 
 const router = express.Router();
 
-// Listar clientes (búsqueda opcional por nombre: /api/clientes?q=juan)
+// Listar clientes (búsqueda opcional por nombre o sobrenombre: /api/clientes?q=juan)
 router.get("/", async (req, res) => {
   try {
     const { q } = req.query;
-    const filtro = q ? { nombre: { $regex: q, $options: "i" } } : {};
+    const filtro = q
+      ? {
+          $or: [
+            { nombre: { $regex: q, $options: "i" } },
+            { sobrenombre: { $regex: q, $options: "i" } },
+          ],
+        }
+      : {};
     const clientes = await Cliente.find(filtro).sort({ nombre: 1 });
     res.json(clientes);
   } catch (error) {
@@ -31,9 +38,11 @@ router.get("/:id", async (req, res) => {
 // Crear cliente
 router.post("/", async (req, res) => {
   try {
-    const { nombre, dni, direccion, celular, ocupacion, garante } = req.body;
+    const { nombre, sobrenombre, dni, direccion, celular, ocupacion, garante } =
+      req.body;
     const cliente = await Cliente.create({
       nombre,
+      sobrenombre,
       dni,
       direccion,
       celular,
@@ -49,10 +58,11 @@ router.post("/", async (req, res) => {
 // Editar cliente
 router.put("/:id", async (req, res) => {
   try {
-    const { nombre, dni, direccion, celular, ocupacion, garante } = req.body;
+    const { nombre, sobrenombre, dni, direccion, celular, ocupacion, garante } =
+      req.body;
     const cliente = await Cliente.findByIdAndUpdate(
       req.params.id,
-      { nombre, dni, direccion, celular, ocupacion, garante },
+      { nombre, sobrenombre, dni, direccion, celular, ocupacion, garante },
       { new: true, runValidators: true }
     );
     if (!cliente) {

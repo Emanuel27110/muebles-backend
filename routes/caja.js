@@ -1,10 +1,10 @@
 import express from "express";
 import Venta from "../models/Venta.js";
+import { pagosDe, redondear } from "../utils/cuotas.js";
 
 const router = express.Router();
 
 const VENDEDORES = ["Maxi", "Claudia"];
-const redondear = (n) => Math.round(n * 100) / 100;
 
 function mesesVacios() {
   return Array.from({ length: 12 }, (_, i) => ({
@@ -16,7 +16,7 @@ function mesesVacios() {
 
 // Caja dividida por vendedor
 // invertido = costo de las ventas (por fecha de inicio de la venta)
-// cobrado   = suma de las cuotas ya pagadas (por fecha de pago)
+// cobrado   = suma de los pagos recibidos (cada pago en la fecha en que se hizo)
 // Opcional: /api/caja?anio=2026  (año para el gráfico mensual)
 router.get("/", async (req, res) => {
   try {
@@ -47,17 +47,18 @@ router.get("/", async (req, res) => {
       anualMap[v][aInicio].invertido += venta.costo;
       if (aInicio === anio) mensual[v][mInicio].invertido += venta.costo;
 
-      // Cobrado (cuotas pagadas)
+      // Cobrado (cada pago, en su fecha)
       for (const c of venta.cuotas) {
-        if (!c.pagada) continue;
-        const fPago = new Date(c.fechaPago || c.fechaVencimiento);
-        const aPago = fPago.getFullYear();
-        const mPago = fPago.getMonth();
+        for (const p of pagosDe(c)) {
+          const fPago = new Date(p.fecha);
+          const aPago = fPago.getFullYear();
+          const mPago = fPago.getMonth();
 
-        totales[v].cobrado += c.monto;
-        if (!anualMap[v][aPago]) anualMap[v][aPago] = { invertido: 0, cobrado: 0 };
-        anualMap[v][aPago].cobrado += c.monto;
-        if (aPago === anio) mensual[v][mPago].cobrado += c.monto;
+          totales[v].cobrado += p.monto;
+          if (!anualMap[v][aPago]) anualMap[v][aPago] = { invertido: 0, cobrado: 0 };
+          anualMap[v][aPago].cobrado += p.monto;
+          if (aPago === anio) mensual[v][mPago].cobrado += p.monto;
+        }
       }
     }
 
