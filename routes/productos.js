@@ -78,6 +78,34 @@ router.patch("/:id/stock", async (req, res) => {
   }
 });
 
+// Restar stock (botón −): body { cantidad: 3 }
+// No deja que el stock quede en negativo
+router.patch("/:id/stock/restar", async (req, res) => {
+  try {
+    const cantidad = Number(req.body.cantidad);
+    if (!Number.isFinite(cantidad) || cantidad <= 0) {
+      return res.status(400).json({ mensaje: "La cantidad debe ser un número mayor a 0" });
+    }
+    const producto = await Producto.findOneAndUpdate(
+      { _id: req.params.id, stock: { $gte: cantidad } },
+      { $inc: { stock: -cantidad } },
+      { new: true }
+    );
+    if (!producto) {
+      const existente = await Producto.findById(req.params.id);
+      if (!existente) {
+        return res.status(404).json({ mensaje: "Producto no encontrado" });
+      }
+      return res.status(400).json({
+        mensaje: `No se puede restar ${cantidad}: solo hay ${existente.stock} en stock`,
+      });
+    }
+    res.json(producto);
+  } catch (error) {
+    res.status(400).json({ mensaje: error.message });
+  }
+});
+
 // Eliminar producto
 router.delete("/:id", async (req, res) => {
   try {

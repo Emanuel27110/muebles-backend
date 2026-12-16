@@ -361,8 +361,10 @@ router.patch("/:id/cuotas/:numero/pago", async (req, res) => {
 });
 
 // Reajustar la fecha de una cuota (botón +)
-// body { dias: 5 }  o  { fecha: "2026-12-20" }
-// opcional: desplazarSiguientes: true  (corre también las cuotas impagas que siguen)
+// body { dias: 5 }  o  { fecha: "2026-12-22" }
+// desplazarSiguientes: true -> las cuotas que faltan quedan en la misma fecha de cada período:
+//   mensual: el mismo día de cada mes / quincenal: cada 15 días / semanal: cada 7 días
+//   (las cuotas ya pagadas no se tocan)
 router.patch("/:id/cuotas/:numero/fecha", async (req, res) => {
   try {
     const venta = await Venta.findById(req.params.id);
@@ -389,21 +391,21 @@ router.patch("/:id/cuotas/:numero/fecha", async (req, res) => {
       }
     }
 
-    const deltaDias = Math.round(
-      (nuevaFecha.getTime() - new Date(cuota.fechaVencimiento).getTime()) / 86400000
-    );
     cuota.fechaVencimiento = nuevaFecha;
 
     if (req.body.desplazarSiguientes) {
       for (const c of venta.cuotas) {
-        if (c.numero > cuota.numero && !c.pagada) {
-          const f = new Date(c.fechaVencimiento);
-          f.setDate(f.getDate() + deltaDias);
-          c.fechaVencimiento = f;
+        if (c.numero > cuota.numero && !estaSaldada(c)) {
+          c.fechaVencimiento = sumarPeriodo(
+            nuevaFecha,
+            venta.tipoCuota,
+            c.numero - cuota.numero
+          );
         }
       }
     }
 
+    venta.markModified("cuotas");
     await venta.save();
     res.json(decorarVenta(venta));
   } catch (error) {
