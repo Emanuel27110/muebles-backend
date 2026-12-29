@@ -5,6 +5,7 @@ import Cliente from "../models/Cliente.js";
 import {
   decorarVenta,
   estaSaldada,
+  pagosDe,
   recalcular,
   redondear,
   restanteDe,
@@ -23,6 +24,12 @@ function parseFecha(valor) {
   const s = String(valor);
   const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T12:00:00`) : new Date(s);
   return isNaN(d.getTime()) ? null : d;
+}
+
+function mismoDia(a, b) {
+  return (
+    new Date(a).toISOString().slice(0, 10) === new Date(b).toISOString().slice(0, 10)
+  );
 }
 
 function sumarPeriodo(fecha, tipo, veces) {
@@ -202,6 +209,102 @@ router.post("/", async (req, res) => {
     res.status(201).json(decorarVenta(ventaCompleta));
   } catch (error) {
     await devolverStock(descontados);
+    res.status(400).json({ mensaje: error.message });
+  }
+});
+
+// Editar un crédito
+// Siempre se puede cambiar: vendedor, costo (invertido), fechaInicio
+// Cambiar precioVenta, cantidadCuotas, tipoCuota o fechaPrimeraCuota recalcula todas las
+// cuotas, y solo se permite si el crédito todavía no tiene pagos registrados.
+router.put("/:id", async (req, res) => {
+  try {
+    const venta = await Venta.findById(req.params.id);
+    if (!venta) {
+      return res.status(404).json({ mensaje: "Crédito no encontrado" });
+    }
+
+    const {
+      vendedor,
+      precioVenta,
+      costo,
+      cantidadCuotas,
+      tipoCuota,
+      fechaInicio,
+      fechaPrimeraCuota,
+    } = req.body;
+
+    const nuevoVendedor = vendedor ?? venta.vendedor;
+    const nuevoPrecio =
+      precioVenta !== undefined ? Number(precioVenta) : venta.precioVenta;
+    const nuevoCosto = costo !== undefined ? Number(costo) : venta.costo;
+    const nuevasCuotas =
+      cantidadCuotas !== undefined ? Number(cantidadCuotas) : venta.cantidadCuotas;
+    const nuevoTipo = tipoCuota ?? venta.tipoCuota;
+    const nuevoInicio = fechaInicio ? parseFecha(fechaInicio) : venta.fechaInicio;
+    const primeraActual = venta.cuotas[0] ? venta.cuotas[0].fechaVencimiento : null;
+    const nuevaPrimera = fechaPrimeraCuota
+      ? parseFecha(fechaPrimeraCuota)
+      : primeraActual;
+
+    // Validaciones
+    if (!VENDEDORES.includes(nuevoVendedor)) {
+      return res.status(400).json({ mensaje: "Vendedor inválido (Claudia o Maxi)" });
+    }
+    if (!(nuevoPrecio > 0)) {
+      return res.status(400).json({ mensaje: "El precio de venta debe ser mayor a 0" });
+    }
+    if (!(nuevoCosto >= 0)) {
+      return res.status(400).json({ mensaje: "El costo invertido no es válido" });
+    }
+    if (!Number.isInteger(nuevasCuotas) || nuevasCuotas < 1) {
+      return res.status(400).json({ mensaje: "La cantidad de cuotas no es válida" });
+    }
+    if (!TIPOS.includes(nuevoTipo)) {
+      return res.status(400).json({ mensaje: "Tipo de cuota inválido" });
+    }
+    if (!nuevoInicio) {
+      return res.status(400).json({ mensaje: "La fecha de inicio no es válida" });
+    }
+    if (!nuevaPrimera) {
+      return res.status(400).json({ mensaje: "La fecha de la primera cuota no es válida" });
+    }
+
+    const cambiaPlan =
+      nuevoPrecio !== venta.precioVenta ||
+      nuevasCuotas !== venta.cantidadCuotas ||
+      nuevoTipo !== venta.tipoCuota ||
+      (primeraActual && !mismoDia(nuevaPrimera, primeraActual));
+
+    if (cambiaPlan) {
+      const tienePagos = venta.cuotas.some((c) => pagosDe(c).length > 0);
+      if (tienePagos) {
+        return res.status(400).json({
+          mensaje:
+            "Este crédito ya tiene pagos registrados. Para cambiar el precio, las cuotas, el tipo o la fecha de la primera cuota, primero anulá los pagos desde Ver cuotas.",
+        });
+      }
+      venta.cuotas = generarCuotas(
+        nuevoPrecio,
+        nuevasCuotas,
+        nuevoTipo,
+        nuevoInicio,
+        nuevaPrimera
+      );
+      venta.markModified("cuotas");
+    }
+
+    venta.vendedor = nuevoVendedor;
+    venta.precioVenta = nuevoPrecio;
+    venta.costo = nuevoCosto;
+    venta.cantidadCuotas = nuevasCuotas;
+    venta.tipoCuota = nuevoTipo;
+    venta.fechaInicio = nuevoInicio;
+
+    await venta.save();
+    const completa = await venta.populate("cliente", CAMPOS_CLIENTE);
+    res.json(decorarVenta(completa));
+  } catch (error) {
     res.status(400).json({ mensaje: error.message });
   }
 });
